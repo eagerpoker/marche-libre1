@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Marché libre</title>
+<style>
+:root{--bg:#f3f5f2;--surface:#fff;--ink:#1c2420;--muted:#5d6a63;--line:#d9dfda;--accent:#1f5c4a;--accent-ink:#fff;--accent-soft:#e3f0ea;--warn:#a5521a;--warn-bg:#fbeee2}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.4 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+header{position:sticky;top:0;background:var(--bg);z-index:5;border-bottom:1px solid var(--line)}
+.top{display:flex;justify-content:space-between;align-items:baseline;gap:8px;padding:12px 14px 4px}
+h1{margin:0;font-size:22px}
+#who{font-size:13px;color:var(--muted);text-align:right}
+nav{display:flex;overflow-x:auto}
+nav button{flex:1;min-width:max-content;padding:11px 12px;border:0;background:none;font:inherit;font-weight:600;color:var(--muted);border-bottom:3px solid transparent;cursor:pointer}
+nav button[aria-selected=true]{color:var(--accent);border-color:var(--accent)}
+main{padding:14px;max-width:760px;margin:0 auto}
+section{display:flex;flex-direction:column;gap:12px}
+h2{margin:0;font-size:17px}
+.hint{color:var(--muted);font-size:13px;margin:0}
+.card{background:var(--surface);border:1px solid var(--line);border-radius:10px;padding:12px;display:flex;flex-direction:column;gap:8px}
+.meta{color:var(--muted);font-size:14px}
+.empty{text-align:center;color:var(--muted);padding:28px 8px}
+label{display:flex;flex-direction:column;gap:4px;font-size:13px;color:var(--muted)}
+input,select,textarea{width:100%;padding:11px 12px;border:1px solid var(--line);border-radius:8px;background:var(--surface);color:var(--ink);font:inherit;font-size:15px}
+textarea{resize:vertical}
+.actions{display:flex;flex-wrap:wrap;gap:8px}
+.btn{padding:11px 16px;border-radius:8px;border:1px solid var(--accent);background:var(--accent);color:var(--accent-ink);font:inherit;font-weight:600;cursor:pointer;text-decoration:none;display:inline-block;text-align:center}
+.btn.alt{background:transparent;color:var(--accent)}
+.btn.small{padding:8px 12px;font-size:14px}
+.btn.danger{border-color:var(--warn);color:var(--warn);background:transparent}
+.pill{display:inline-block;padding:2px 8px;border-radius:99px;font-size:12px;background:var(--accent-soft);color:var(--accent)}
+.pill.wait{background:var(--warn-bg);color:var(--warn)}
+.row2{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.prices{display:flex;flex-wrap:wrap;gap:6px}
+.price{background:var(--accent-soft);color:var(--accent);border-radius:6px;padding:3px 8px;font-size:14px;font-weight:600}
+.prod-img{width:100%;max-height:180px;object-fit:cover;border-radius:8px}
+#toast{position:fixed;left:50%;bottom:18px;transform:translateX(-50%);background:#222;color:#fff;padding:10px 16px;border-radius:8px;opacity:0;pointer-events:none;transition:opacity .2s;max-width:90%;text-align:center;z-index:9}
+#toast.on{opacity:1}
+</style>
+</head>
+<body>
+<header>
+  <div class="top"><h1 id="site-nom">Marché libre</h1><div id="who"></div></div>
+  <nav id="nav" role="tablist">
+    <button id="t-shops" role="tab">Boutiques</button>
+    <button id="t-products" role="tab">Produits</button>
+    <button id="t-me" role="tab">Mon espace</button>
+    <button id="t-admin" role="tab" hidden>Admin</button>
+    <button id="t-account" role="tab">Connexion</button>
+  </nav>
+</header>
+<main>
+  <section id="v-shops"></section>
+  <section id="v-products" hidden></section>
+  <section id="v-me" hidden></section>
+  <section id="v-admin" hidden></section>
+  <section id="v-account" hidden></section>
+</main>
+<div id="toast"></div>
+<script src="config.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
+<script src="partie1.js"></script>
+<script src="partie2.js"></script>
+<script src="partie3.js"></script>
+<script src="partie4.js"></script>
+<script src="partie5.js"></script>
+<script src="partie6.js"></script>
+<script src="partie7.js"></script>
+<script src="partie8.js"></script>
+<script src="partie9.js"></script>
+<script src="partie10.js"></script>
+<script src="partie11.js"></script>
+<script src="partie12.js"></script>
+<script src="partie13.js"></script>
+<script src="partie14.js"></script>
+<script src="partie15.js"></script>
+</body>
+</html>
