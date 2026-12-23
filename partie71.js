@@ -1,0 +1,746 @@
+'use strict';
+/* PARTIE 7 : méthode 1 = prise de commande (comme la page « Commande articles »), à l'intérieur du site.
+   Onglets : Client, Articles, Commande, Feuilles. Les articles viennent du tableau du vendeur (partie 5).
+   Tout est enregistré automatiquement dans des tableaux (Firebase) : le tableau d'articles, les commandes et les clients.
+   Seule la vidéo reste sur le téléphone du vendeur. Cette partie s'ajoute sans modifier les autres. */
+(function () {
+  const OC = 'marche_orders', CC = 'marche_clients';
+  const LABEL = { client: 'Client', articles: 'Articles', commande: 'Commande', feuilles: 'Feuilles' };
+  const SUBS = ['client', 'articles', 'commande', 'feuilles'];
+  const PO = { uid: null, tab: 'client', prods: [], orders: [], clients: [], qty: {}, form: {}, loc: null, video: null,
+    box: null, edit: false, hq: '', d1: '', d2: '', hf: 'last', stale: false, loaded: false, msg: '' };
+
+  (function () {
+    const st = document.createElement('style');
+    st.textContent = '.po-tabs{display:flex;gap:2px;border-bottom:1px solid var(--line);margin-bottom:10px}' +
+      '.po-tabs button{flex:1;padding:10px 2px;border:0;border-bottom:3px solid transparent;background:none;font:inherit;font-weight:600;color:var(--muted);cursor:pointer}' +
+      '.po-tabs button[aria-selected=true]{color:var(--accent);border-color:var(--accent)}' +
+      '.po-top{display:flex;justify-content:space-between;align-items:baseline;gap:8px}.po-total{font-weight:700;font-variant-numeric:tabular-nums}' +
+      '.po-item{background:var(--surface);border:1px solid var(--line);border-radius:10px;padding:10px;display:flex;flex-direction:column;gap:8px}' +
+      '.po-item.on{border-color:var(--accent);background:var(--accent-soft)}' +
+      '.po-qtys{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:8px}' +
+      '.po-step{display:flex;border:1px solid var(--line);border-radius:8px;overflow:hidden;background:var(--surface)}' +
+      '.po-step button{width:42px;border:0;background:var(--accent-soft);color:var(--accent);font-size:20px;font-weight:700;cursor:pointer}' +
+      '.po-step input{border:0;border-radius:0;text-align:center;min-width:0;padding:8px 2px}' +
+      '.po-line{display:flex;justify-content:space-between;gap:8px;padding:6px 0;border-bottom:1px solid var(--line)}' +
+      '.po-sum{display:flex;justify-content:space-between;font-weight:700;padding-top:8px}' +
+      '#po-tb #tb-save{display:none}.po-auto{font-size:13px;color:var(--accent)}.po-auto.warn{color:var(--warn)}';
+    document.head.appendChild(st);
+  })();
+
+  /* ---------- Outils ---------- */
+  const todayISO = () => { const d = new Date(), p = n => String(n).padStart(2, '0'); return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()); };
+  const p2 = n => String(n).padStart(2, '0');
+  const hm = d => p2(d.getHours()) + ':' + p2(d.getMinutes());
+  const heureOf = s => (s && s.heure) || ((s && s.tt) ? hm(new Date(s.tt)) : '');
+  const dateHeure = s => shortDate(s.date) + (heureOf(s) ? ' ' + heureOf(s) : '');
+  const shortDate = iso => { const p = String(iso || '').slice(0, 10).split('-'); return p.length === 3 ? (+p[2]) + '/' + (+p[1]) + '/' + p[0].slice(2) : ''; };
+  const sp = n => (n == null || n === '') ? '' : fmt(n).replace(/[  ]/g, ' ');
+  const rowAmt = r => (r.pr == null ? 0 : r.pr) * r.q;
+  const sumRows = rs => rs.reduce((a, r) => a + rowAmt(r), 0);
+  const mapsLink = l => !l ? '' : (l.url || ('https://maps.google.com/?q=' + l.lat + ',' + l.lng));
+  const key = () => 'mk-cur-' + PO.uid;
+  function lsave() { try { localStorage.setItem(key(), JSON.stringify({ qty: PO.qty, form: PO.form, loc: PO.loc })); } catch (e) {} }
+  function lload() {
+    try { const o = JSON.parse(localStorage.getItem(key())) || {}; PO.qty = o.qty || {}; PO.form = o.form || {}; PO.loc = o.loc || null; } catch (e) { PO.qty = {}; PO.form = {}; PO.loc = null; }
+    if (!PO.form.date) PO.form.date = todayISO();
+  }
+  const F = () => PO.form;
+  function rows() {
+    const out = [];
+    PO.prods.forEach(p => {
+      const q = PO.qty[p.name] || {};
+      Object.keys(p.prices || {}).forEach(c => { const n = q[c] | 0; if (n > 0) out.push({ n: p.name, u: c, q: n, pr: p.prices[c] }); });
+    });
+    return out;
+  }
+  const abr = u => { const k = nrm(String(u || '')).trim(); return k === 'carton' ? 'crt' : (k === 'paquet' ? 'pqt' : String(u || '')); };
+  const forMessage = rs => rs.map(r => r.n + ' ' + r.q + ' ' + abr(r.u) + (r.pr == null ? '' : ' ' + String(r.pr).replace(/\.0+$/, '') + ' ar')).join('\n');
+  const infoCells = m => [String(m.date || '').slice(0, 10), m.client || '', m.secteur || '', m.tel || '', m.mail || '', m.adr || '', mapsLink(m.loc), m.note || ''];
+  const forSheet = (rs, m) => rs.map(r => infoCells(m).concat([r.n, r.pr == null ? '' : r.pr, r.u, r.q, rowAmt(r)]).join('\t')).join('\n');
+  const clientText = m => ['Client : ' + m.client, m.secteur && 'Secteur : ' + m.secteur, m.tel && 'Tél : ' + m.tel, m.mail && 'E-mail : ' + m.mail,
+    m.adr && 'Adresse : ' + m.adr, m.loc && 'Position : ' + mapsLink(m.loc), m.note && 'Commentaire : ' + m.note].filter(Boolean).join('\n');
+  const orderText = (rs, m) => clientText(m) + '\n\n' + forMessage(rs) + '\n\nTotal : ' + sp(sumRows(rs)) + ' Ar';
+  function waOpen(text, to) {
+    const link = 'https://wa.me/' + (to ? waDigits(to) : '') + (text ? '?text=' + encodeURIComponent(text) : '');
+    if (!window.open(link, '_blank')) location.href = link;
+  }
+  function parseLoc(s) {
+    s = String(s || '').trim(); if (!s) return null;
+    const m = s.match(/(-?\d{1,3}\.\d+)\s*[,; ]\s*(-?\d{1,3}\.\d+)/);
+    if (m) return { lat: +m[1], lng: +m[2], url: /^https?:/i.test(s) ? s : '' };
+    if (/^https?:\/\//i.test(s)) return { lat: null, lng: null, url: s };
+    return null;
+  }
+
+  /* Vidéo : gardée sur le téléphone (IndexedDB), jamais envoyée au site */
+  const vdb = {
+    open() { return new Promise((ok, ko) => { const r = indexedDB.open('marche-video', 1); r.onupgradeneeded = () => r.result.createObjectStore('v'); r.onsuccess = () => ok(r.result); r.onerror = () => ko(r.error); }); },
+    async put(k, v) { try { const d = await this.open(); d.transaction('v', 'readwrite').objectStore('v').put(v, k); } catch (e) {} },
+    async get(k) { try { const d = await this.open(); return await new Promise(ok => { const q = d.transaction('v').objectStore('v').get(k); q.onsuccess = () => ok(q.result); q.onerror = () => ok(null); }); } catch (e) { return null; } },
+    async del(k) { try { const d = await this.open(); d.transaction('v', 'readwrite').objectStore('v').delete(k); } catch (e) {} }
+  };
+  async function shareVideo(blob, text) {
+    try {
+      const f = new File([blob], 'commande.' + ((blob.type || '').indexOf('webm') > -1 ? 'webm' : 'mp4'), { type: blob.type || 'video/mp4' });
+      if (navigator.canShare && navigator.canShare({ files: [f] })) { await navigator.share({ files: [f], text }); return; }
+    } catch (e) { if (e && e.name === 'AbortError') return; }
+    toast('Partage de la vidéo impossible sur cet appareil');
+  }
+
+  /* ---------- Chargement ---------- */
+  async function loadProds() {
+    const q = await db.collection(COL.prods).where('merchantId', '==', PO.uid).get();
+    PO.prods = q.docs.map(d => Object.assign({ id: d.id }, d.data())).sort((a, b) => nrm(a.name).localeCompare(nrm(b.name)));
+    PO.stale = false;
+  }
+  const byDate = (a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : (b.tt || 0) - (a.tt || 0));
+  async function loadAll() {
+    await loadProds();
+    const o = await db.collection(OC).where('sellerId', '==', PO.uid).get();
+    PO.orders = o.docs.map(d => { const x = d.data(); return Object.assign({ id: d.id, tt: tsOf(x) }, x); }).sort(byDate);
+    const c = await db.collection(CC).where('sellerId', '==', PO.uid).get();
+    PO.clients = c.docs.map(d => Object.assign({ id: d.id }, d.data()));
+    PO.loaded = true;
+  }
+
+  /* ---------- Cadre : onglets ---------- */
+  function start(box) {
+    PO.uid = App.user.uid; PO.box = box; PO.edit = false; lload();
+    box.innerHTML = '<div class="meta">Chargement…</div>';
+    loadAll().then(() => { draw(); ensureNums(); }).catch(e => { box.innerHTML = '<div class="empty">Lecture impossible : ' + esc(e.message) + '</div>'; });
+  }
+  function draw() {
+    const b = PO.box;
+    b.innerHTML = '<div class="card"><div class="po-top"><h2>Prise de commande</h2><span class="po-total" id="po-total"></span></div>' +
+      '<div class="meta" id="po-who"></div>' +
+      '<div class="po-tabs" role="tablist">' + SUBS.map(s => '<button data-s="' + s + '" aria-selected="' + (PO.tab === s) + '">' + LABEL[s] + '</button>').join('') + '</div>' +
+      '<div id="po-body"></div></div>';
+    b.querySelector('.po-tabs').onclick = e => { const x = e.target.closest('button[data-s]'); if (x) go(x.dataset.s); };
+    head(); body();
+  }
+  function go(s) { PO.tab = s; PO.edit = false; draw(); window.scrollTo(0, 0); }
+  function head() {
+    const t = $('#po-total'); if (t) t.textContent = sp(sumRows(rows())) + ' Ar';
+    const w = $('#po-who'); if (w) w.textContent = (F().client || 'Client non renseigné') + (F().secteur ? ' · ' + F().secteur : '');
+  }
+  function body() {
+    const el = $('#po-body'); if (!el) return;
+    ({ client: tClient, articles: tArticles, commande: tOrder, feuilles: tSheets })[PO.tab](el);
+  }
+
+  /* ---------- Onglet Client ---------- */
+  function lists() {
+    const sec = [...new Set(PO.clients.map(c => c.s).concat(PO.orders.map(o => o.secteur)).filter(Boolean))].sort();
+    const cur = nrm(F().secteur || '');
+    const pool = cur && PO.clients.some(c => nrm(c.s || '') === cur) ? PO.clients.filter(c => nrm(c.s || '') === cur) : PO.clients;
+    const names = [...new Set(pool.map(c => c.n).concat(PO.orders.filter(o => !cur || nrm(o.secteur || '') === cur).map(o => o.client)).filter(Boolean))].sort();
+    const a = $('#po-dl-s'), b = $('#po-dl-c');
+    if (a) a.innerHTML = sec.map(s => '<option value="' + esc(s) + '">').join('');
+    if (b) b.innerHTML = names.map(s => '<option value="' + esc(s) + '">').join('');
+  }
+  function locState() {
+    const l = PO.loc, e = $('#po-loc'); if (!e) return;
+    e.textContent = !l ? 'Aucune position enregistrée.' : (l.url ? 'Lien enregistré : ' + l.url : 'Position enregistrée : ' + l.lat + ', ' + l.lng + (l.acc ? ' (précision environ ' + l.acc + ' m)' : ''));
+  }
+  function tClient(el) {
+    const f = F();
+    el.innerHTML = '<div class="po-sticky2"><div style="display:grid;grid-template-columns:1fr 1fr;gap:8px"><input id="po-cs" type="search" placeholder="Chercher un client…" style="padding:8px 10px;min-width:0">' +
+      '<select id="po-csel" style="padding:8px 6px;min-width:0"><option value="">Liste des clients ▾</option>' +
+      PO.clients.slice().sort((a, b) => nrm(a.n).localeCompare(nrm(b.n))).map(c => '<option value="' + esc(c.id) + '">' + esc(c.n + (c.s ? ' · ' + c.s : '')) + '</option>').join('') + '</select></div>' +
+      '<div class="actions" style="gap:8px"><button class="btn small" id="po-next">Passer aux articles</button><button class="btn small alt" id="po-newc">Enregistrer ce client</button></div></div>' +
+      '<div id="po-cr"></div>' +
+      '<p class="hint">Commencez ici : le secteur, puis le client. Passez ensuite aux articles, ou enregistrez seulement le client s\'il ne commande pas encore.</p>' +
+      '<label>Secteur<input id="pf-secteur" data-f="secteur" list="po-dl-s" autocomplete="off" value="' + esc(f.secteur) + '"></label>' +
+      '<label>Client<input id="pf-client" data-f="client" list="po-dl-c" autocomplete="off" value="' + esc(f.client) + '"></label>' +
+      '<div class="row2"><label>Téléphone<input data-f="tel" type="tel" value="' + esc(f.tel) + '"></label><label>E-mail<input data-f="mail" type="email" placeholder="nom@exemple.com" value="' + esc(f.mail) + '"></label></div>' +
+      '<label>Adresse<input data-f="adr" value="' + esc(f.adr) + '"></label>' +
+      '<label>Date de la commande<input data-f="date" type="date" value="' + esc(f.date) + '"></label>' +
+      '<datalist id="po-dl-s"></datalist><datalist id="po-dl-c"></datalist>' +
+      '<div class="card" style="margin-top:6px"><h2>Localisation</h2><div class="meta" id="po-loc"></div>' +
+      '<div class="actions"><button class="btn small" id="po-gps">Enregistrer ma position</button><button class="btn small alt" id="po-locclr">Effacer</button></div>' +
+      '<label>Ou collez un lien Google Maps ou des coordonnées<input id="po-locin" placeholder="https://maps.app.goo.gl/… ou -18.91, 47.52"></label></div>' +
+      '<div class="card"><h2>Commentaire</h2><textarea data-f="note" rows="3" placeholder="Ce qu\'il faut savoir sur ce client ou cette commande…">' + esc(f.note) + '</textarea></div>' +
+      '<div class="card"><h2>Vidéo</h2><div class="meta" id="po-vs">' + (PO.video ? 'Vidéo prête : elle reste sur votre téléphone.' : 'Aucune vidéo.') + '</div>' +
+      '<label>Filmer ou choisir une vidéo<input id="po-vid" type="file" accept="video/*" capture="environment"></label>' +
+      '<p class="hint">La vidéo reste sur votre téléphone. Elle n\'est pas envoyée au site : partagez-la par WhatsApp depuis l\'onglet Feuilles.</p></div>';
+    lists(); locState(); csDraw();
+    el.oninput = e => {
+      const t = e.target;
+      if (t.id === 'po-cs') { csDraw(); return; }
+      if (!t.dataset.f) return;
+      F()[t.dataset.f] = t.value; lsave(); head();
+      if (t.dataset.f === 'secteur') lists();
+    };
+    el.onchange = e => {
+      const t = e.target;
+      if (t.id === 'po-csel') { const c = PO.clients.find(x => x.id === t.value); if (c) useClient(c); return; }
+      if (t.dataset.f === 'client') {
+        const c = PO.clients.find(x => nrm(x.n) === nrm(t.value) && (!F().secteur || !x.s || nrm(x.s) === nrm(F().secteur)));
+        if (c && !F().tel && !F().adr && !F().mail) useClient(c);
+      }
+      if (t.id === 'po-locin') { const l = parseLoc(t.value); if (!l) { toast('Lien ou coordonnées non reconnus'); return; } PO.loc = l; lsave(); locState(); t.value = ''; }
+      if (t.id === 'po-vid' && t.files && t.files[0]) { PO.video = t.files[0]; $('#po-vs').textContent = 'Vidéo prête : elle reste sur votre téléphone.'; }
+    };
+    $('#po-gps').onclick = () => {
+      toast('Recherche de la position…');
+      window.precisePos(window.GPS_MAX, 60000, window.gpsSay()).then(p => {
+        PO.loc = { lat: +p.coords.latitude.toFixed(6), lng: +p.coords.longitude.toFixed(6), acc: Math.round(p.coords.accuracy || 0), url: '' };
+        lsave(); locState(); toast('Position enregistrée (précision ' + PO.loc.acc + ' m)');
+      }).catch(window.gpsFail);
+    };
+    $('#po-locclr').onclick = () => { PO.loc = null; lsave(); locState(); };
+    $('#po-next').onclick = () => go('articles');
+    $('#po-newc').onclick = saveClientOnly;
+  }
+  /* Enregistre seulement le client (sans commande) */
+  let busyC = false;
+  async function saveClientOnly() {
+    if (busyC) return;
+    const f = F(), n = String(f.client || '').trim(), s = String(f.secteur || '').trim();
+    if (!n) { toast('Écrivez le nom du client'); return; }
+    busyC = true;
+    try {
+      const cid = PO.uid + '_' + (slug(n + '-' + s) || 'c');
+      const old = PO.clients.find(x => x.id === cid);
+      const cdoc = { sellerId: PO.uid, n: n, s: s, tel: String(f.tel || '').trim(), mail: String(f.mail || '').trim(), adr: String(f.adr || '').trim(), loc: PO.loc || null, t: stamp() };
+      if (old) { ['tel', 'mail', 'adr'].forEach(k => { if (!cdoc[k]) cdoc[k] = old[k] || ''; }); if (!cdoc.loc) cdoc.loc = old.loc || null; }
+      await db.collection(CC).doc(cid).set(cdoc);
+      const nc = Object.assign({ id: cid }, cdoc), i = PO.clients.findIndex(x => x.id === cid);
+      if (i > -1) PO.clients[i] = nc; else PO.clients.push(nc);
+      PO.form = { secteur: s, date: todayISO() }; PO.loc = null; lsave();
+      toast(old ? 'Client mis à jour' : 'Client enregistré'); head(); body();
+    } catch (e) { toast('Enregistrement impossible : ' + e.message); }
+    busyC = false;
+  }
+  function useClient(c) {
+    Object.assign(F(), { client: c.n, secteur: c.s || '', tel: c.tel || '', mail: c.mail || '', adr: c.adr || '' });
+    PO.loc = c.loc || null; lsave(); head(); body(); toast('Client rempli');
+  }
+  window.PO_API = { PO: PO, useClient: useClient, setLoc: function (l) { PO.loc = l; lsave(); locState(); } };
+  let delC = null, delCT;
+  function csDraw() {
+    const q = $('#po-cs'), r = $('#po-cr'); if (!r) return;
+    const w = nrm(q ? q.value : '').split(/\s+/).filter(Boolean);
+    if (!w.length) { r.innerHTML = PO.clients.length ? '<div class="meta">' + PO.clients.length + ' client(s) enregistré(s). Écrivez pour chercher : la liste apparaît ici.</div>' : '<div class="meta">Aucun client enregistré. Les clients sont enregistrés automatiquement avec chaque commande.</div>'; return; }
+    const list = PO.clients.filter(c => { const t = nrm([c.n, c.s, c.tel, c.mail, c.adr].join(' | ')); return w.every(x => t.indexOf(x) > -1); })
+      .sort((a, b) => nrm(a.n).localeCompare(nrm(b.n))).slice(0, 30);
+    r.innerHTML = !PO.clients.length ? '<div class="meta">Aucun client enregistré. Les clients sont enregistrés automatiquement avec chaque commande.</div>'
+      : list.length ? list.map(c => '<div class="po-line"><div><b>' + esc(c.n) + '</b><div class="meta">' + esc([c.s, c.tel, c.mail, c.adr, c.loc ? 'Position' : ''].filter(Boolean).join(' · ')) + '</div></div>' +
+        '<div style="display:flex;flex-direction:column;gap:6px"><button class="btn small alt" data-use="' + esc(c.id) + '">Utiliser</button><button class="btn small danger" data-delc="' + esc(c.id) + '">Supprimer</button></div></div>').join('')
+      : '<div class="meta">Aucun client trouvé.</div>';
+    r.onclick = async e => {
+      const d = e.target.closest('button[data-delc]');
+      if (d) {
+        const id = d.dataset.delc;
+        if (delC !== id) { delC = id; d.textContent = 'Confirmer ?'; clearTimeout(delCT); delCT = setTimeout(() => { delC = null; d.textContent = 'Supprimer'; }, 3000); return; }
+        try { await db.collection(CC).doc(id).delete(); PO.clients = PO.clients.filter(x => x.id !== id); delC = null; csDraw(); lists(); toast('Client supprimé'); }
+        catch (err) { toast('Suppression impossible : ' + err.message); }
+        return;
+      }
+      const b = e.target.closest('button[data-use]'); if (!b) return; const c = PO.clients.find(x => x.id === b.dataset.use); if (c) useClient(c); };
+  }
+
+  /* ---------- Onglet Articles ---------- */
+  function setQty(name, cond, v) {
+    v = Math.max(0, Math.min(99999, Math.floor(v) || 0));
+    (PO.qty[name] = PO.qty[name] || {})[cond] = v; lsave(); head();
+    return v;
+  }
+  function itemHtml(p, i) {
+    const conds = Object.keys(p.prices || {});
+    const q = PO.qty[p.name] || {};
+    const on = conds.some(c => (q[c] | 0) > 0);
+    return '<div class="po-item' + (on ? ' on' : '') + '" data-i="' + i + '"><div>' + (p.filiere ? '<span class="pill">' + esc(p.filiere) + '</span> ' : '') + '<b>' + esc(p.name) + '</b>' + (p.category ? ' <span class="meta">· ' + esc(p.category) + '</span>' : '') +
+      '<div class="meta">' + conds.map(c => esc(c) + ' ' + fmt(p.prices[c])).join(' · ') + '</div>' +
+      '<div style="margin-top:6px"><button type="button" class="btn small alt" data-ph="' + i + '">' + (p.photoId ? '🖼 Voir la photo' : '📷 Ajouter une photo') + '</button></div></div><div class="po-qtys">' +
+      conds.map(c => '<label>' + esc(c) + '<div class="po-step"><button type="button" data-a="-" data-c="' + esc(c) + '">−</button><input data-c="' + esc(c) + '" inputmode="numeric" value="' + (q[c] | 0) + '"><button type="button" data-a="+" data-c="' + esc(c) + '">+</button></div></label>').join('') + '</div></div>';
+  }
+  function filSelect() {
+    const fs = [...new Set(PO.prods.map(p => p.filiere).filter(Boolean))].sort();
+    return fs.length ? '<select id="po-ff"><option value="">Toutes les filières</option>' + fs.map(f => '<option value="' + esc(f) + '"' + (PO.ff === f ? ' selected' : '') + '>' + esc(f) + '</option>').join('') + '</select>' : '';
+  }
+  function tArticles(el) {
+    if (PO.edit) {
+      el.innerHTML = '<div class="actions"><button class="btn small alt" id="po-back">← Retour aux articles</button></div><div id="po-tb"></div>';
+      $('#po-back').onclick = () => { PO.edit = false; const go2 = () => body(); PO.stale ? loadProds().then(go2) : go2(); };
+      _tbOpen($('#po-tb'), PO.uid);
+      return;
+    }
+    if (PO.stale) { el.innerHTML = '<div class="meta">Chargement…</div>'; loadProds().then(body).catch(e => toast(e.message)); return; }
+    el.innerHTML = '<div class="actions"><button class="btn small" id="po-edit">Modifier mon tableau d\'articles</button></div>' +
+      (PO.prods.length ? filSelect() + '<input id="po-q" type="search" placeholder="Chercher un article…"><div id="po-items" style="display:flex;flex-direction:column;gap:8px"></div>'
+        : '<div class="empty">Votre tableau d\'articles est vide.<br>Appuyez sur « Modifier mon tableau d\'articles » pour ajouter vos produits.</div>');
+    $('#po-edit').onclick = () => { PO.edit = true; body(); };
+    if (!PO.prods.length) return;
+    const draw2 = () => {
+      const f = nrm($('#po-q').value.trim()), ff = PO.ff || '';
+      $('#po-items').innerHTML = PO.prods.map((p, i) => ((!f || nrm(p.name + ' ' + (p.category || '') + ' ' + (p.filiere || '')).indexOf(f) > -1) && (!ff || p.filiere === ff)) ? itemHtml(p, i) : '').join('') || '<div class="empty">Aucun article ne correspond.</div>';
+    };
+    $('#po-q').oninput = draw2;
+    const sf = $('#po-ff'); if (sf) sf.onchange = () => { PO.ff = sf.value; draw2(); };
+    draw2();
+    const it = $('#po-items');
+    const apply = (li, c, v) => {
+      const p = PO.prods[+li.dataset.i]; v = setQty(p.name, c, v);
+      li.querySelector('input[data-c="' + c.replace(/"/g, '\\"') + '"]').value = v;
+      li.classList.toggle('on', Object.keys(p.prices).some(k => (PO.qty[p.name][k] | 0) > 0));
+    };
+    it.onclick = e => {
+      const ph = e.target.closest('button[data-ph]');
+      if (ph) { if (window.photoOpen) window.photoOpen(PO.prods[+ph.dataset.ph], draw2); return; }
+      const b = e.target.closest('button[data-a]'); if (!b) return;
+      const li = b.closest('.po-item'), p = PO.prods[+li.dataset.i];
+      apply(li, b.dataset.c, ((PO.qty[p.name] || {})[b.dataset.c] | 0) + (b.dataset.a === '+' ? 1 : -1));
+    };
+    it.onchange = e => { const i = e.target.closest('input[data-c]'); if (i) apply(i.closest('.po-item'), i.dataset.c, parseInt(i.value, 10)); };
+    it.onfocusin = e => { if (e.target.matches('input[data-c]')) e.target.select(); };
+  }
+
+  /* ---------- Onglet Commande ---------- */
+  function tOrder(el) {
+    if (IMP) { renderReview(el); return; }
+    const rs = rows(), f = F();
+    if (!rs.length) { el.innerHTML = '<div class="empty">Aucun article dans la commande.<br>Saisissez des quantités dans l\'onglet Articles, ou collez une commande reçue.</div>' + pasteCard(); bindPaste(el); return; }
+    const info = esc([f.secteur, f.tel, f.mail, f.adr, PO.loc ? 'Position enregistrée' : '', f.note ? 'Commentaire' : '', PO.video ? 'Vidéo' : ''].filter(Boolean).join(' · '));
+    el.innerHTML = '<div class="po-sticky2"><div><b>' + (f.client ? esc(f.client) : 'Client non renseigné') + '</b>' + (info ? '<div class="meta">' + info + '</div>' : '') + '</div>' +
+      '<div class="actions"><button class="btn" id="po-ok">Valider la commande</button><button class="btn small alt" id="po-ed">Modifier le client</button></div></div>' +
+      rs.map(r => '<div class="po-line"><div><b>' + esc(r.n) + '</b><div class="meta">' + r.q + ' ' + esc(r.u) + (r.q > 1 ? 's' : '') + ' · ' + fmt(r.pr) + ' Ar</div></div><div><b>' + fmt(rowAmt(r)) + ' Ar</b></div></div>').join('') +
+      '<div class="po-sum"><span>Total</span><span>' + fmt(sumRows(rs)) + ' Ar</span></div>' +
+      '<div class="actions"><button class="btn alt" id="po-cm">Copier pour message</button><button class="btn alt" id="po-wa">Envoyer sur WhatsApp</button></div>' +
+      '<p class="hint">« Valider la commande » l\'enregistre automatiquement. Utilisez « Copier pour message » pour l\'envoyer au client.</p>' +
+      '<div class="actions"><button class="btn danger" id="po-clr">Vider la commande</button></div>' + pasteCard();
+    bindPaste(el);
+    $('#po-cm').onclick = () => copyText(forMessage(rows()), 'Message copié. Collez-le dans la discussion.');
+    $('#po-ed').onclick = () => go('client');
+    $('#po-wa').onclick = () => { if (!F().client.trim()) { toast('Remplissez d\'abord le client'); go('client'); return; } waOpen(orderText(rows(), orderMeta())); };
+    $('#po-ok').onclick = validate;
+    let armed = false, tm;
+    $('#po-clr').onclick = function () {
+      if (!armed) { armed = true; this.textContent = 'Confirmer ?'; tm = setTimeout(() => { armed = false; this.textContent = 'Vider la commande'; }, 3000); return; }
+      clearTimeout(tm); PO.qty = {}; lsave(); head(); body(); toast('Commande vidée');
+    };
+  }
+  /* ---------- Coller une commande reçue par message ---------- */
+  let impRes = '';
+  function pasteCard() {
+    return '<div class="card"><h2>Coller une commande reçue</h2>' +
+      '<p class="hint">Collez ici un message au même format que « Copier pour message » (Client, Secteur, Tél, puis une ligne par article). Si tout est reconnu, la commande est enregistrée tout de suite et le client est créé s\'il est nouveau. Sinon, le message devient un tableau où vous corrigez les lignes introuvables.</p>' +
+      '<textarea id="po-paste" rows="6" placeholder="Client : …&#10;Secteur : …&#10;Tél : …&#10;&#10;Farine 1 sac 156000 ar"></textarea>' +
+      '<div class="actions"><button class="btn small" id="po-imp">Importer en tableau</button></div>' +
+      (impRes ? '<div class="meta" id="po-impres">' + impRes + '</div>' : '') + '</div>';
+  }
+  const nn = x => nrm(String(x || '')).replace(/\s+/g, ' ').trim();
+  const canon = u => {
+    let k = nn(u).replace(/[.\s]/g, '');
+    const M = { crt: 'carton', ctn: 'carton', cartons: 'carton', pqt: 'paquet', pkt: 'paquet', paquets: 'paquet' };
+    if (M[k]) return M[k];
+    if (k.length > 3 && k.slice(-1) === 's') k = k.slice(0, -1);
+    return k;
+  };
+  function lev(a, b) {
+    const d = [];
+    for (let i = 0; i <= a.length; i++) { d[i] = [i]; }
+    for (let j = 1; j <= b.length; j++) d[0][j] = j;
+    for (let i = 1; i <= a.length; i++) for (let j = 1; j <= b.length; j++)
+      d[i][j] = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+    return d[a.length][b.length];
+  }
+  function findProd(name, u, pr, q) {
+    const k = nn(name);
+    const ex = PO.prods.filter(x => nn(x.name) === k);
+    let c = ex.length ? ex : PO.prods.filter(x => { const y = nn(x.name); return y.length >= 3 && k.length >= 3 && (y.indexOf(k) > -1 || k.indexOf(y) > -1); });
+    const fz = !ex.length;
+    const hasU = x => Object.keys(x.prices || {}).some(z => canon(z) === canon(u));
+    if (c.length > 1) {
+      const h = c.filter(hasU); if (h.length) c = h;
+      if (c.length > 1) {
+        const bp = c.filter(x => Object.keys(x.prices || {}).some(z => canon(z) === canon(u) && (x.prices[z] === pr || x.prices[z] * q === pr)));
+        if (bp.length) c = bp;
+      }
+    }
+    if (c.length === 1) return { p: c[0], fz: fz };
+    if (c.length > 1) return { amb: c.map(x => x.name) };
+    let best = null, bd = 99, tie = false;
+    PO.prods.forEach(x => { const d = lev(nn(x.name), k); if (d < bd) { bd = d; best = x; tie = false; } else if (d === bd) tie = true; });
+    if (best && !tie && bd <= Math.max(1, Math.floor(k.length * 0.2))) return { p: best, fz: true };
+    return null;
+  }
+  const priceOf = t => { let v = String(t).replace(/\s/g, ''); if (/^\d{1,3}([.,]\d{3})+$/.test(v)) v = v.replace(/[.,]/g, ''); return parseFloat(v.replace(',', '.')); };
+  function parseMessage(txt) {
+    const info = {}, lines = [], free = [];
+    const raw = String(txt || '').replace(/\r/g, '').split('\n').map(x => x.replace(/\s+/g, ' ').trim()).filter(Boolean);
+    const joined = [];
+    raw.forEach(l => {
+      if (/^\d[\d. ]*\s*ar$/i.test(l) && joined.length && !/ar$/i.test(joined[joined.length - 1])) joined[joined.length - 1] += ' ' + l; else joined.push(l);
+    });
+    joined.forEach(l => {
+      const m = l.match(/^(client|secteur|t[ée]l(?:[ée]phone)?|e-?mail|adresse|commentaire|position)\s*:\s*(.*)$/i);
+      if (m) { const k = nn(m[1]); info[k.indexOf('tel') === 0 ? 'tel' : (k.indexOf('mail') > -1 ? 'mail' : k)] = m[2].trim(); return; }
+      if (/^total\s*:/i.test(l)) return;
+      const q = l.match(/^(.+)\s+(\d+)\s*([^\d\s]+)\s+(\d(?:[\d .,]*\d)?)\s*(?:ar(?:iary)?\.?)?$/i);
+      if (q) lines.push({ n: q[1].trim(), q: parseInt(q[2], 10), u: q[3], pr: priceOf(q[4]), raw: l });
+      else if (/ar(?:iary)?\.?$/i.test(l) && /\d/.test(l)) lines.push({ raw: l, bad: true });
+      else free.push(l);
+    });
+    /* lignes libres : téléphone, puis « client secteur » */
+    const secs = [...new Set(PO.clients.map(c => c.s).concat(PO.orders.map(o => o.secteur)).filter(Boolean))];
+    free.forEach(l => {
+      if (/^\+?\d[\d .]{7,}$/.test(l)) { if (!info.tel) info.tel = l; return; }
+      if (!info.client) {
+        const w = l.split(' '), wn = w.map(nn);
+        let best = null;
+        secs.forEach(sc => {
+          const sw = nn(sc).split(' ');
+          if (sw.length < w.length && sw.every((x, i) => x === wn[wn.length - sw.length + i]) && (!best || sw.length > best.n)) best = { n: sw.length, s: sc };
+        });
+        if (best) { info.client = w.slice(0, w.length - best.n).join(' '); if (!info.secteur) info.secteur = best.s; return; }
+        const parts = l.split(/\s*[,;|–-]\s*/).filter(Boolean);
+        if (parts.length === 2) { info.client = parts[0]; if (!info.secteur) info.secteur = parts[1]; return; }
+        info.client = l; return;
+      }
+      info.commentaire = (info.commentaire ? info.commentaire + ' ' : '') + l;
+    });
+    return { info: info, lines: lines };
+  }
+  /* Le message collé devient un tableau de lignes et de colonnes : les lignes reconnues sont prêtes,
+     les autres sont à corriger par vous (choisir l'article et l'unité de votre tableau, ou supprimer la ligne). */
+  let IMP = null;
+  function buildImport(txt) {
+    const r = parseMessage(txt), rows = [];
+    r.lines.forEach(l => {
+      if (l.bad) { rows.push({ raw: l.raw, n: l.raw, q: 1, u: '', pr: null, pi: -1, c: '', fz: false }); return; }
+      const f = findProd(l.n, l.u, l.pr, l.q);
+      let pi = -1, c = '', fz = false;
+      if (f && f.p) { pi = PO.prods.indexOf(f.p); c = Object.keys(f.p.prices || {}).find(k => canon(k) === canon(l.u)) || ''; fz = !!f.fz; }
+      rows.push({ raw: l.raw, n: l.n, q: l.q || 1, u: l.u, pr: l.pr, pi: pi, c: c, fz: fz });
+    });
+    return { info: r.info, rows: rows };
+  }
+  const impStat = r => (r.pi < 0 || !r.c) ? 'bad' : (r.fz ? 'warn' : 'ok');
+  function applyImport() {
+    const qty = {};
+    IMP.rows.forEach(r => { const p = PO.prods[r.pi]; if (p && r.c && r.q > 0) { (qty[p.name] = qty[p.name] || {})[r.c] = ((qty[p.name][r.c]) | 0) + r.q; } });
+    PO.qty = qty;
+    const f = F(), i = IMP.info, keep = f.date || todayISO();
+    Object.keys(f).forEach(k => { delete f[k]; });
+    f.date = keep; PO.loc = null;
+    ['client', 'secteur', 'tel', 'mail', 'adresse', 'commentaire'].forEach(k => { if (i[k]) f[{ adresse: 'adr', commentaire: 'note' }[k] || k] = i[k]; });
+    if (i.position) { const l = parseLoc(i.position); if (l) PO.loc = l; }
+    lsave(); head(); IMP = null;
+  }
+  function renderReview(el) {
+    const d = IMP, i = d.info, nbad = d.rows.filter(r => impStat(r) === 'bad').length;
+    const bgs = { bad: 'rgba(200,70,40,.13)', warn: 'rgba(230,170,0,.16)', ok: '' };
+    const rowsHtml = d.rows.map((r, k) => {
+      const p = PO.prods[r.pi], conds = p ? Object.keys(p.prices || {}) : [];
+      return '<tr data-i="' + k + '" style="border-bottom:1px solid var(--line);background:' + bgs[impStat(r)] + '">' +
+        '<td style="padding:6px;font-size:13px;min-width:130px">' + esc(r.raw) + '</td>' +
+        '<td style="padding:4px"><select data-k="p" style="min-width:190px"><option value="-1">— choisir un article —</option>' + PO.prods.map((x, j) => '<option value="' + j + '"' + (j === r.pi ? ' selected' : '') + '>' + esc(x.name) + '</option>').join('') + '</select></td>' +
+        '<td style="padding:4px"><select data-k="c"><option value="">—</option>' + conds.map(c => '<option' + (c === r.c ? ' selected' : '') + '>' + esc(c) + '</option>').join('') + '</select></td>' +
+        '<td style="padding:4px"><input data-k="q" type="number" min="1" value="' + r.q + '" style="width:64px"></td>' +
+        '<td style="padding:4px;font-size:13px">' + (p && r.c ? fmt(p.prices[r.c]) + ' Ar' : '') + ((r.pr != null && p && r.c && p.prices[r.c] !== r.pr) ? '<div class="meta">message : ' + fmt(r.pr) + '</div>' : '') + '</td>' +
+        '<td style="padding:4px"><button type="button" class="btn small danger" data-k="x">✕</button></td></tr>';
+    }).join('');
+    el.innerHTML = '<div class="po-sticky2"><b>Importation à vérifier</b><div class="meta">' + d.rows.length + ' ligne(s)' + (nbad ? ' · ' + nbad + ' à corriger' : ' · tout est prêt') + '</div>' +
+      '<div class="actions" style="gap:8px"><button class="btn small" id="im-ok">Enregistrer la commande</button><button class="btn small alt" id="im-no">Annuler</button></div></div>' +
+      '<div class="card"><div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">' +
+      '<label>Client<input id="im-c" value="' + esc(i.client || '') + '"></label><label>Secteur<input id="im-s" value="' + esc(i.secteur || '') + '"></label>' +
+      '<label>Téléphone<input id="im-t" value="' + esc(i.tel || '') + '"></label><label>Commentaire<input id="im-n" value="' + esc(i.commentaire || '') + '"></label></div></div>' +
+      '<div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse;min-width:600px"><thead><tr style="text-align:left;font-size:13px"><th>Message</th><th>Article</th><th>Unité</th><th>Qté</th><th>Prix</th><th></th></tr></thead><tbody>' + rowsHtml + '</tbody></table></div>' +
+      '<p class="hint">Rouge : à corriger (choisissez l\'article et l\'unité de votre tableau) ou supprimez la ligne avec ✕. Jaune : nom interprété, vérifiez-le.</p>';
+    const redraw = () => { const y = window.scrollY; renderReview(el); window.scrollTo(0, y); };
+    el.oninput = e => {
+      if (!IMP) return;
+      const t = e.target, m = { 'im-c': 'client', 'im-s': 'secteur', 'im-t': 'tel', 'im-n': 'commentaire' }[t.id];
+      if (m) { IMP.info[m] = t.value; return; }
+      const tr = t.closest('tr[data-i]'); if (tr && t.dataset.k === 'q') IMP.rows[+tr.dataset.i].q = Math.max(1, parseInt(t.value, 10) || 1);
+    };
+    el.onchange = e => {
+      if (!IMP) return;
+      const t = e.target, tr = t.closest('tr[data-i]'); if (!tr) return;
+      const r = IMP.rows[+tr.dataset.i];
+      if (t.dataset.k === 'p') {
+        r.pi = +t.value; const p = PO.prods[r.pi];
+        if (p) { const cs = Object.keys(p.prices || {}); r.c = cs.find(k => canon(k) === canon(r.u)) || (cs.length === 1 ? cs[0] : ''); r.fz = false; } else r.c = '';
+        redraw();
+      } else if (t.dataset.k === 'c') { r.c = t.value; r.fz = false; redraw(); }
+    };
+    el.onclick = e => {
+      if (!IMP) return;
+      const x = e.target.closest('button[data-k="x"]');
+      if (x) { IMP.rows.splice(+x.closest('tr').dataset.i, 1); if (!IMP.rows.length) { IMP = null; body(); } else redraw(); return; }
+      if (e.target.closest('#im-no')) { IMP = null; body(); return; }
+      if (e.target.closest('#im-ok')) {
+        const bad = IMP.rows.filter(r => impStat(r) === 'bad' || !(r.q > 0)).length;
+        if (bad) { toast(bad + ' ligne(s) à corriger ou à supprimer (✕)'); return; }
+        if (!(IMP.info.client || '').trim() || !(IMP.info.secteur || '').trim()) { toast('Écrivez le client et le secteur'); return; }
+        applyImport(); validate();
+      }
+    };
+  }
+  function bindPaste(el) {
+    const b = $('#po-imp'); if (!b) return;
+    b.onclick = () => {
+      const t = $('#po-paste').value;
+      if (!t.trim()) { toast('Collez d\'abord le message'); return; }
+      const d = buildImport(t);
+      if (!d.rows.length) { impRes = 'Aucune ligne d\'article trouvée dans ce message.'; body(); const ta = $('#po-paste'); if (ta) ta.value = t; return; }
+      impRes = ''; IMP = d;
+      const clean = d.rows.every(r => impStat(r) === 'ok') && (d.info.client || '').trim() && (d.info.secteur || '').trim();
+      if (clean) { applyImport(); validate(); return; }
+      body();
+    };
+  }
+  function orderMeta() {
+    const f = F();
+    return { date: f.date || todayISO(), client: (f.client || '').trim(), secteur: (f.secteur || '').trim(), tel: (f.tel || '').trim(), mail: (f.mail || '').trim(), adr: (f.adr || '').trim(), note: (f.note || '').trim(), loc: PO.loc };
+  }
+  let busy = false;
+  async function validate() {
+    if (busy) return;
+    const m = orderMeta(), rs = rows();
+    if (!m.client || !m.secteur) { toast('Remplissez le secteur et le client'); go('client'); return; }
+    if (!rs.length) { toast('Aucun article'); return; }
+    busy = true;
+    try {
+      const num = await nextNum();
+      const doc = Object.assign({}, m, { num: num, heure: hm(new Date()), loc: m.loc || null, sellerId: PO.uid, shopName: (App.shop && App.shop.name) || '', lines: rs, total: sumRows(rs), hasVideo: !!PO.video, t: stamp() });
+      const ref = await db.collection(OC).add(doc);
+      const cid = PO.uid + '_' + (slug(m.client + '-' + m.secteur) || 'c');
+      const cdoc = { sellerId: PO.uid, n: m.client, s: m.secteur, tel: m.tel, mail: m.mail, adr: m.adr, loc: m.loc || null, t: stamp() };
+      const oldc = PO.clients.find(x => x.id === cid);
+      if (oldc) { ['tel', 'mail', 'adr'].forEach(k => { if (!cdoc[k]) cdoc[k] = oldc[k] || ''; }); if (!cdoc.loc) cdoc.loc = oldc.loc || null; }
+      await db.collection(CC).doc(cid).set(cdoc);
+      const i = PO.clients.findIndex(x => x.id === cid); const nc = Object.assign({ id: cid }, cdoc);
+      if (i > -1) PO.clients[i] = nc; else PO.clients.push(nc);
+      PO.orders.unshift(Object.assign({ id: ref.id, tt: Date.now() }, doc));
+      try { if (window.sheetPush) window.sheetPush('Commandes', window.sheetOrderRows(Object.assign({}, doc, { id: ref.id }))); } catch (e) {}
+      if (PO.video) vdb.put(ref.id, PO.video);
+      PO.qty = {}; PO.video = null; PO.loc = null; PO.form = { secteur: m.secteur, date: todayISO() }; lsave();
+      toast('Commande enregistrée'); PO.hq = ''; PO.hf = 'last'; go('feuilles');
+    } catch (e) { toast('Enregistrement impossible : ' + e.message); }
+    busy = false;
+  }
+
+  /* ---------- Onglet Feuilles : historique ---------- */
+  const words = () => nrm(PO.hq).split(/\s+/).filter(Boolean);
+  function hit(s) {
+    let lo = PO.d1 || PO.d2, hi = PO.d2 || PO.d1;
+    if (lo) { if (lo > hi) { const t = lo; lo = hi; hi = t; } const d = String(s.date || '').slice(0, 10); if (d < lo || d > hi) return false; }
+    if (!PO.hq) return true;
+    const pool = [s.client, s.secteur, s.tel, s.mail, s.adr, s.note, s.date, shortDate(s.date), s.heure || ''].concat((s.lines || []).map(l => l.n));
+    const t = nrm(pool.join(' | ')); return words().every(w => t.indexOf(w) > -1);
+  }
+  const matchLines = s => { const w = words(); return w.length ? s.lines.filter(l => { const t = nrm(l.n); return w.some(x => t.indexOf(x) > -1); }) : []; };
+  const ks = o => Object.keys(o);
+  const qtxt = o => ks(o).map(u => o[u] + ' ' + u + (o[u] > 1 ? 's' : '')).join(', ');
+  const addQ = (o, l) => { o[l.u] = (o[l.u] || 0) + l.q; };
+  function groups(list) {
+    const g = {}, get = (k, init) => g[k] || (g[k] = Object.assign({ key: k, n: 0, total: 0, last: '' }, init()));
+    list.forEach(s => {
+      const tot = sumRows(s.lines), d = String(s.date).slice(0, 10);
+      if (PO.hf === 'client') {
+        const x = get(s.client || '(sans client)', () => ({ sect: {}, tel: {}, mail: {}, adr: {}, prod: {} }));
+        x.n++; x.total += tot; if (d > x.last) x.last = d;
+        [['sect', s.secteur], ['tel', s.tel], ['mail', s.mail], ['adr', s.adr]].forEach(p => { if (p[1]) x[p[0]][p[1]] = 1; });
+        matchLines(s).forEach(l => addQ(x.prod[l.n] = x.prod[l.n] || {}, l));
+      } else if (PO.hf === 'secteur') {
+        const x = get(s.secteur || '(sans secteur)', () => ({ cl: {}, prod: {} }));
+        x.n++; x.total += tot; if (d > x.last) x.last = d; x.cl[s.client || '(sans client)'] = 1;
+        matchLines(s).forEach(l => addQ(x.prod[l.n] = x.prod[l.n] || {}, l));
+      } else if (PO.hf === 'produit') {
+        const ml = matchLines(s);
+        (ml.length ? ml : s.lines).forEach(l => {
+          const x = get(l.n, () => ({ q: {}, cl: {}, sect: {} }));
+          x.n++; x.total += rowAmt(l); if (d > x.last) x.last = d; addQ(x.q, l); x.cl[s.client || '(sans client)'] = 1; if (s.secteur) x.sect[s.secteur] = 1;
+        });
+      } else get(s.id, () => ({ s }));
+    });
+    return Object.keys(g).map(k => g[k]).sort((a, b) => PO.hf === 'infos' ? byDate(a.s, b.s) : (b.n - a.n) || a.key.localeCompare(b.key));
+  }
+  let HG = [];
+  function tSheets(el) {
+    el.innerHTML = '<p class="hint">Chaque commande validée est enregistrée automatiquement.</p>' +
+      '<input id="ph-q" type="search" placeholder="Rechercher : produit, client, secteur, téléphone, adresse…" value="' + esc(PO.hq) + '">' +
+      '<select id="ph-sel" style="margin-top:8px">' + [['last', 'Dernière commande'], ['all', 'Toutes les commandes'], ['client', 'Par client'], ['secteur', 'Par secteur'], ['produit', 'Par produit'], ['infos', 'Infos des commandes']]
+        .map(a => '<option value="' + a[0] + '"' + (PO.hf === a[0] ? ' selected' : '') + '>' + a[1] + '</option>').join('') + '</select>' +
+      '<div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:8px"><label>Date du<input type="date" id="ph-d1" value="' + esc(PO.d1) + '"></label><label>au<input type="date" id="ph-d2" value="' + esc(PO.d2) + '"></label></div>' +
+      ((PO.d1 || PO.d2) ? '<div class="actions"><button class="btn small alt" id="ph-dclr">Effacer les dates</button></div>' : '') +
+      '<div class="meta" id="ph-sum"></div><div id="ph-list" style="display:flex;flex-direction:column;gap:8px"></div>' +
+      '<div class="actions"><button class="btn small alt" id="ph-ref">Actualiser</button></div>';
+    $('#ph-q').oninput = e => { PO.hq = e.target.value.trim(); list(); };
+    $('#ph-sel').onchange = e => { PO.hf = e.target.value; tSheets(el); };
+    $('#ph-d1').onchange = e => { PO.d1 = e.target.value; tSheets(el); };
+    $('#ph-d2').onchange = e => { PO.d2 = e.target.value; tSheets(el); };
+    const dc = $('#ph-dclr'); if (dc) dc.onclick = () => { PO.d1 = ''; PO.d2 = ''; tSheets(el); };
+    $('#ph-ref').onclick = () => { toast('Actualisation…'); loadAll().then(() => { tSheets(el); toast('À jour'); }).catch(e => toast(e.message)); };
+    $('#ph-list').onclick = onCard;
+    list();
+  }
+  /* Numéro fixe d'une commande : 1, 2, 3… enregistré avec la commande (ne change jamais, même après une suppression) */
+  const numOf = s => (s && s.num) ? s.num : '…';
+  async function nextNum() {
+    const ref = db.collection(COL.shops).doc(PO.uid);
+    return db.runTransaction(async t => {
+      const sn = await t.get(ref), d = sn.data() || {};
+      const mx = PO.orders.reduce((a, o) => Math.max(a, o.num | 0), 0);
+      const n = Math.max(d.orderSeq | 0, mx) + 1;
+      t.update(ref, { orderSeq: n });
+      return n;
+    });
+  }
+  /* Anciennes commandes sans numéro : on leur en donne un une seule fois, dans l'ordre d'enregistrement */
+  async function ensureNums() {
+    const miss = PO.orders.filter(o => !o.num);
+    if (!miss.length) return;
+    try {
+      miss.sort((x, y) => ((x.tt || 0) - (y.tt || 0)) || String(x.id).localeCompare(String(y.id)));
+      let n = PO.orders.reduce((a, o) => Math.max(a, o.num | 0), 0);
+      for (let i = 0; i < miss.length; i += 8) {
+        const bt = db.batch();
+        miss.slice(i, i + 8).forEach(o => { n++; o.num = n; bt.update(db.collection(OC).doc(o.id), { num: n }); });
+        await bt.commit();
+      }
+      await db.collection(COL.shops).doc(PO.uid).update({ orderSeq: n });
+      if (PO.tab === 'feuilles') body();
+    } catch (e) { miss.forEach(o => { delete o.num; }); }
+  }
+  function list() {
+    const base = PO.orders, ls = base.filter(hit), tot = ls.reduce((a, s) => a + sumRows(s.lines), 0);
+    const sum = $('#ph-sum'), out = $('#ph-list'); if (!out) return;
+    if (PO.hf === 'last') {
+      const lo = ls.slice().sort((x, y) => (y.tt || 0) - (x.tt || 0))[0];
+      sum.textContent = lo ? 'Dernière commande enregistrée' + ((PO.hq || PO.d1 || PO.d2) ? ' (parmi les résultats)' : '') : '';
+      out.innerHTML = !base.length ? '<div class="empty">Aucune commande enregistrée.<br>Validez une commande depuis l\'onglet Commande.</div>' : !lo ? '<div class="empty">Aucun résultat.</div>' : cardOrder(lo);
+      return;
+    }
+    if (PO.hf === 'all') {
+      sum.textContent = (PO.hq || PO.d1 || PO.d2) ? ls.length + ' commande' + (ls.length > 1 ? 's' : '') + ' trouvée' + (ls.length > 1 ? 's' : '') + ' · ' + fmt(tot) + ' Ar' : base.length + ' commande' + (base.length > 1 ? 's' : '') + ' en tout';
+      out.innerHTML = !base.length ? '<div class="empty">Aucune commande enregistrée.<br>Validez une commande depuis l\'onglet Commande.</div>' : !ls.length ? '<div class="empty">Aucun résultat.</div>' : ls.map(cardOrder).join('');
+      return;
+    }
+    HG = groups(ls);
+    const unit = { client: 'client', secteur: 'secteur', produit: 'produit', infos: 'commande' }[PO.hf];
+    sum.textContent = HG.length + ' ' + unit + (HG.length > 1 ? 's' : '') + ' · ' + ls.length + ' commande' + (ls.length > 1 ? 's' : '') + ' · ' + fmt(tot) + ' Ar';
+    if (!HG.length) { out.innerHTML = '<div class="empty">Aucun résultat.</div>'; return; }
+    out.innerHTML = HG.map((x, i) => {
+      let t = '<h2>' + esc(x.key) + '</h2>';
+      if (PO.hf === 'client') {
+        t += '<div class="meta">' + esc([ks(x.sect).join(', '), ks(x.tel).join(' / '), ks(x.mail).join(' / '), ks(x.adr).join(' / ')].filter(Boolean).join(' · ')) + '</div><div class="meta">' + x.n + ' commande' + (x.n > 1 ? 's' : '') + ' · ' + fmt(x.total) + ' Ar · dernière : ' + shortDate(x.last) + '</div>';
+        ks(x.prod).forEach(p => { t += '<div class="meta"><b>' + esc(p) + '</b> : ' + esc(qtxt(x.prod[p])) + '</div>'; });
+      } else if (PO.hf === 'secteur') {
+        t += '<div class="meta">' + ks(x.cl).length + ' client' + (ks(x.cl).length > 1 ? 's' : '') + ' : ' + esc(ks(x.cl).join(', ')) + '</div><div class="meta">' + x.n + ' commande' + (x.n > 1 ? 's' : '') + ' · ' + fmt(x.total) + ' Ar · dernière : ' + shortDate(x.last) + '</div>';
+        ks(x.prod).forEach(p => { t += '<div class="meta"><b>' + esc(p) + '</b> : ' + esc(qtxt(x.prod[p])) + '</div>'; });
+      } else if (PO.hf === 'produit') {
+        t += '<div class="meta">Total commandé : ' + esc(qtxt(x.q)) + ' · ' + fmt(x.total) + ' Ar</div><div class="meta">' + ks(x.cl).length + ' client' + (ks(x.cl).length > 1 ? 's' : '') + ' : ' + esc(ks(x.cl).join(', ')) + '</div>' + (ks(x.sect).length ? '<div class="meta">Secteurs : ' + esc(ks(x.sect).join(', ')) + '</div>' : '');
+      } else {
+        const o = x.s;
+        t = '<h2>N° ' + numOf(o) + ' · ' + esc(o.client || '(sans client)') + ' · ' + esc(dateHeure(o)) + '</h2>' + [['Secteur', o.secteur], ['Tél', o.tel], ['E-mail', o.mail], ['Adresse', o.adr], ['Position', o.loc ? mapsLink(o.loc) : ''], ['Commentaire', o.note]]
+          .filter(r => r[1]).map(r => '<div class="meta"><b>' + r[0] + '</b> : ' + esc(r[1]) + '</div>').join('') + '<div class="meta">' + o.lines.length + ' ligne' + (o.lines.length > 1 ? 's' : '') + ' · ' + fmt(sumRows(o.lines)) + ' Ar</div>';
+      }
+      return '<div class="card">' + t + '<div class="actions"><button class="btn small alt" data-g="' + i + '">Voir les commandes</button></div></div>';
+    }).join('');
+  }
+  function cardOrder(s) {
+    return '<div class="card" data-id="' + esc(s.id) + '"><h2>N° ' + numOf(s) + ' · ' + esc(s.client) + ' (' + esc(dateHeure(s)) + ')</h2><div class="meta">' + esc(s.secteur || '') + ' · ' + s.lines.length + ' ligne' + (s.lines.length > 1 ? 's' : '') + ' · ' + fmt(sumRows(s.lines)) + ' Ar</div>' +
+      '<div class="meta">' + esc(s.lines.map(l => l.n + ' ' + l.q + ' ' + l.u).join(' · ')) + '</div>' +
+      '<div class="actions"><button class="btn small alt" data-a="msg">Message</button><button class="btn small alt" data-a="wa">WhatsApp</button>' +
+      (s.hasVideo ? '<button class="btn small alt" data-a="vid">Vidéo</button>' : '') + '<button class="btn small alt" data-a="load">Rouvrir</button><button class="btn small danger" data-a="del">Supprimer</button></div></div>';
+  }
+  let delId = null, delT;
+  async function onCard(e) {
+    const g = e.target.closest('button[data-g]');
+    if (g) { const x = HG[+g.dataset.g]; if (!x) return; PO.hq = x.s ? (x.s.client || '') : x.key; PO.hf = 'all'; tSheets($('#po-body')); return; }
+    const b = e.target.closest('button[data-a]'); if (!b) return;
+    const id = b.closest('.card').dataset.id, s = PO.orders.find(x => x.id === id); if (!s) return;
+    if (b.dataset.a === 'msg') copyText(forMessage(s.lines), 'Message copié. Collez-le dans la discussion.');
+    if (b.dataset.a === 'sheet') copyText(forSheet(s.lines, s), 'Copié. Collez dans la feuille, à partir de la colonne Date.');
+    if (b.dataset.a === 'wa') waOpen(orderText(s.lines, s));
+    if (b.dataset.a === 'vid') { const v = await vdb.get(id); v ? shareVideo(v, orderText(s.lines, s)) : toast('Vidéo introuvable sur ce téléphone'); }
+    if (b.dataset.a === 'load') {
+      PO.qty = {}; s.lines.forEach(l => { (PO.qty[l.n] = PO.qty[l.n] || {})[l.u] = l.q; });
+      PO.form = { client: s.client, secteur: s.secteur || '', tel: s.tel || '', mail: s.mail || '', adr: s.adr || '', note: s.note || '', date: todayISO() };
+      PO.loc = s.loc || null; lsave(); toast('Commande rouverte'); go('commande');
+    }
+    if (b.dataset.a === 'del') {
+      if (delId !== id) { delId = id; b.textContent = 'Confirmer ?'; clearTimeout(delT); delT = setTimeout(() => { delId = null; b.textContent = 'Supprimer'; }, 3000); return; }
+      try { await db.collection(OC).doc(id).delete(); PO.orders = PO.orders.filter(x => x.id !== id); vdb.del(id); delId = null; list(); toast('Commande supprimée'); }
+      catch (err) { toast('Suppression impossible : ' + err.message); }
+    }
+  }
+
+  /* ---------- Tableau d'articles : enregistrement automatique ---------- */
+  const _tbOpen = tbOpen, _tbDraw = tbDraw, _tbPaste = tbPaste;
+  tbOpen = function (box, shopId, cb) {
+    if (box && box.id === 'mm-body' && App.user && shopId === App.user.uid) { start(box); return Promise.resolve(); }
+    return _tbOpen(box, shopId, cb);
+  };
+  let autoMsg = '', autoWarn = false, at = null, saving = false, again = false;
+  function status(t, warn) { autoMsg = t; autoWarn = !!warn; const e = $('#po-auto'); if (e) { e.textContent = t; e.className = 'po-auto' + (warn ? ' warn' : ''); } }
+  tbDraw = function () {
+    _tbDraw();
+    const box = TB.box; if (!box || box.id !== 'po-tb') return;
+    const h = box.querySelector('.hint');
+    if (h) h.textContent = h.textContent.replace('puis appuyez sur « Enregistrer »', '(tout est enregistré automatiquement)');
+    const a = box.querySelector('.actions:last-of-type');
+    if (a) a.insertAdjacentHTML('beforebegin', '<div id="po-auto" class="po-auto' + (autoWarn ? ' warn' : '') + '">' + esc(autoMsg || 'Enregistré automatiquement') + '</div>');
+    if (!box._auto) {
+      box._auto = true;
+      box.addEventListener('input', e => { if (e.target.dataset && e.target.dataset.k) plan(); });
+      box.addEventListener('click', e => { if (e.target.closest('button[data-x],#tb-add,#tb-col,#tb-rows')) plan(); });
+    }
+  };
+  tbPaste = function () { _tbPaste(); if (TB.box && TB.box.id === 'po-tb') { plan(); toast('Produits ajoutés : enregistrement automatique'); } };
+  function plan() { clearTimeout(at); status('Modification en cours…'); at = setTimeout(autoSave, 1200); }
+  async function autoSave() {
+    if (saving) { again = true; return; }
+    if (!TB.box || TB.box.id !== 'po-tb') return;
+    saving = true;
+    const r = await saveTable();
+    saving = false;
+    status(r.msg, r.warn);
+    if (again) { again = false; plan(); }
+  }
+  /* Enregistre le tableau dans les produits de la boutique (partagé avec le bouton de l'administrateur) */
+  async function saveTable() {
+    const names = TB.conds.map(normCond);
+    const used = names.map((c, j) => TB.rows.some(r => r.n.trim() && num(r.p[j]) !== null));
+    for (let j = 0; j < names.length; j++) {
+      if (used[j] && !names[j]) return { warn: true, msg: 'Donnez un nom à la condition de la colonne ' + (j + 1) + ' pour enregistrer' };
+      if (names[j] && names.indexOf(names[j]) !== j) return { warn: true, msg: 'Deux colonnes ont le même nom : ' + names[j] };
+    }
+    const named = TB.rows.filter(r => r.n.trim());
+    if (named.length > MAX_ROWS) return { warn: true, msg: 'Maximum ' + MAX_ROWS + ' produits' };
+    try {
+      const sref = db.collection(COL.shops).doc(TB.shopId), snap = await sref.get();
+      if (!snap.exists) throw new Error('Compte vendeur introuvable');
+      const shop = snap.data(), ok = shopVisible(shop), want = {};
+      TB.rows.forEach((r, i) => {
+        const name = r.n.trim().slice(0, 120); if (!name) return;
+        const prices = {};
+        names.forEach((k, j) => { const v = num(r.p[j]); if (k && v !== null && v >= 0) prices[k] = v; });
+        want[TB.shopId + '_' + (slug(name) || 'p' + i)] = { merchantId: TB.shopId, shopName: shop.name, phone: shop.phone || '', city: shop.city || '', name, nameLower: nrm(name),
+          filiere: String(r.f || '').trim().slice(0, 60), category: r.c.trim().slice(0, 60), desc: '', prices, imageUrl: '', shopOk: ok, src: 'tableau', t: stamp() };
+      });
+      const ex = await db.collection(COL.prods).where('merchantId', '==', TB.shopId).get();
+      if (!named.length && ex.docs.length) return { msg: 'Tableau vide : rien n\'est supprimé' };
+      const ops = [];
+      Object.keys(want).forEach(id => {
+        const old = ex.docs.find(d => d.id === id);
+        if (old) { const o = old.data(); want[id].desc = o.desc || ''; want[id].imageUrl = o.imageUrl || ''; if (o.photoId) want[id].photoId = o.photoId; }
+        ops.push(bt => bt.set(db.collection(COL.prods).doc(id), want[id]));
+      });
+      ex.docs.forEach(d => { if (!want[d.id]) ops.push(bt => bt.delete(d.ref)); });
+      await chunked(ops, 400, async part => { const bt = db.batch(); part.forEach(f => f(bt)); await bt.commit(); });
+      PUB.prods = null; PO.stale = true;
+      const d = new Date(), p2 = n => String(n).padStart(2, '0');
+      return { ok: true, msg: 'Enregistré automatiquement à ' + p2(d.getHours()) + ':' + p2(d.getMinutes()) + ' · ' + Object.keys(want).length + ' produit(s)' };
+    } catch (e) { return { warn: true, msg: 'Enregistrement impossible : ' + e.message }; }
+  }
+  /* Bouton « Enregistrer » du tableau côté administrateur : même enregistrement, avec la filière */
+  tbSave = async function () {
+    const r = await saveTable(); toast(r.msg);
+    if (r.ok) { await tbLoad(TB.shopId); tbDraw(); if (TB.onSaved) TB.onSaved(); }
+  };
+})();
