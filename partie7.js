@@ -301,7 +301,7 @@
   function tOrder(el) {
     if (IMP) { renderReview(el); return; }
     const rs = rows(), f = F();
-    if (!rs.length) { el.innerHTML = '<div class="empty">Aucun article dans la commande.<br>Saisissez des quantités dans l\'onglet Articles, ou collez une commande reçue.</div>' + pasteCard(); bindPaste(el); return; }
+    if (!rs.length) { el.innerHTML = '<div class="empty">Aucun article dans la commande.<br>Saisissez des quantités dans l\'onglet Articles, ou collez une commande reçue.</div>' + pasteCard() + waCard(); bindPaste(el); return; }
     const info = esc([f.secteur, f.tel, f.mail, f.adr, PO.loc ? 'Position enregistrée' : '', f.note ? 'Commentaire' : '', PO.video ? 'Vidéo' : ''].filter(Boolean).join(' · '));
     el.innerHTML = '<div class="po-sticky2"><div><b>' + (f.client ? esc(f.client) : 'Client non renseigné') + '</b>' + (info ? '<div class="meta">' + info + '</div>' : '') + '</div>' +
       '<div class="actions"><button class="btn" id="po-ok">Valider la commande</button><button class="btn small alt" id="po-ed">Modifier le client</button></div></div>' +
@@ -309,7 +309,7 @@
       '<div class="po-sum"><span>Total</span><span>' + fmt(sumRows(rs)) + ' Ar</span></div>' +
       '<div class="actions"><button class="btn alt" id="po-cm">Copier pour message</button><button class="btn alt" id="po-wa">Envoyer sur WhatsApp</button></div>' +
       '<p class="hint">« Valider la commande » l\'enregistre automatiquement. Utilisez « Copier pour message » pour l\'envoyer au client.</p>' +
-      '<div class="actions"><button class="btn danger" id="po-clr">Vider la commande</button></div>' + pasteCard();
+      '<div class="actions"><button class="btn danger" id="po-clr">Vider la commande</button></div>' + pasteCard() + waCard();
     bindPaste(el);
     $('#po-cm').onclick = () => copyText(forMessage(rows()), 'Message copié. Collez-le dans la discussion.');
     $('#po-ed').onclick = () => go('client');
@@ -379,8 +379,13 @@
       if (m) { const k = nn(m[1]); info[k.indexOf('tel') === 0 ? 'tel' : (k.indexOf('mail') > -1 ? 'mail' : k)] = m[2].trim(); return; }
       if (/^total\s*:/i.test(l)) return;
       const q = l.match(/^(.+)\s+(\d+)\s*([^\d\s]+)\s+(\d(?:[\d .,]*\d)?)\s*(?:ar(?:iary)?\.?)?$/i);
-      if (q) lines.push({ n: q[1].trim(), q: parseInt(q[2], 10), u: q[3], pr: priceOf(q[4]), raw: l });
-      else if (/ar(?:iary)?\.?$/i.test(l) && /\d/.test(l)) lines.push({ raw: l, bad: true });
+      /* format 2 : « Allumette 46 200 crt 1 » = nom, prix, unité, quantité */
+      const b = l.match(/^(.+?)\s+(\d{1,3}(?:\s\d{3})+|\d+)\s+([^\d\s]+)\s+(\d+)$/);
+      const endsAr = /ar(?:iary)?\.?$/i.test(l);
+      if (b && !endsAr && (!q || priceOf(q[4]) < 100)) lines.push({ n: b[1].trim(), q: parseInt(b[4], 10), u: b[3], pr: priceOf(b[2]), raw: l });
+      else if (q) lines.push({ n: q[1].trim(), q: parseInt(q[2], 10), u: q[3], pr: priceOf(q[4]), raw: l });
+      else if (endsAr && /\d/.test(l)) lines.push({ raw: l, bad: true });
+      else if (info.client && /\d/.test(l) && /\b(pqt|pkt|paquets?|crt|ctn|cartons?|sacs?|pcs?|kg)\b/i.test(l)) lines.push({ raw: l, bad: true });
       else free.push(l);
     });
     /* lignes libres : téléphone, puis « client secteur » */
@@ -422,7 +427,7 @@
     const qty = {};
     IMP.rows.forEach(r => { const p = PO.prods[r.pi]; if (p && r.c && r.q > 0) { (qty[p.name] = qty[p.name] || {})[r.c] = ((qty[p.name][r.c]) | 0) + r.q; } });
     PO.qty = qty;
-    const f = F(), i = IMP.info, keep = f.date || todayISO();
+    const f = F(), i = IMP.info, keep = IMP.date || f.date || todayISO();
     Object.keys(f).forEach(k => { delete f[k]; });
     f.date = keep; PO.loc = null;
     ['client', 'secteur', 'tel', 'mail', 'adresse', 'commentaire'].forEach(k => { if (i[k]) f[{ adresse: 'adr', commentaire: 'note' }[k] || k] = i[k]; });
@@ -443,7 +448,8 @@
         '<td style="padding:4px"><button type="button" class="btn small danger" data-k="x">✕</button></td></tr>';
     }).join('');
     el.innerHTML = '<div class="po-sticky2"><b>Importation à vérifier</b><div class="meta">' + d.rows.length + ' ligne(s)' + (nbad ? ' · ' + nbad + ' à corriger' : ' · tout est prêt') + '</div>' +
-      '<div class="actions" style="gap:8px"><button class="btn small" id="im-ok">Enregistrer la commande</button><button class="btn small alt" id="im-no">Annuler</button></div></div>' +
+      (QUEUE ? '<div class="meta">Commande ' + (QUEUE.i + 1) + ' sur ' + QUEUE.items.length + ' · du ' + shortDate(d.date) + ' à ' + (d.heure || '') + ' · ' + QUEUE.saved + ' enregistrée(s)</div>' : '') +
+      '<div class="actions" style="gap:8px"><button class="btn small" id="im-ok">Enregistrer la commande</button><button class="btn small alt" id="im-no">' + (QUEUE ? 'Passer' : 'Annuler') + '</button>' + (QUEUE ? '<button class="btn small alt" id="im-stop">Arrêter</button>' : '') + '</div></div>' +
       '<div class="card"><div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">' +
       '<label>Client<input id="im-c" value="' + esc(i.client || '') + '"></label><label>Secteur<input id="im-s" value="' + esc(i.secteur || '') + '"></label>' +
       '<label>Téléphone<input id="im-t" value="' + esc(i.tel || '') + '"></label><label>Commentaire<input id="im-n" value="' + esc(i.commentaire || '') + '"></label></div></div>' +
@@ -469,17 +475,19 @@
     el.onclick = e => {
       if (!IMP) return;
       const x = e.target.closest('button[data-k="x"]');
-      if (x) { IMP.rows.splice(+x.closest('tr').dataset.i, 1); if (!IMP.rows.length) { IMP = null; body(); } else redraw(); return; }
-      if (e.target.closest('#im-no')) { IMP = null; body(); return; }
+      if (x) { IMP.rows.splice(+x.closest('tr').dataset.i, 1); if (!IMP.rows.length) { if (QUEUE) { qSkip(); } else { IMP = null; body(); } } else redraw(); return; }
+      if (e.target.closest('#im-stop')) { qStop(); return; }
+      if (e.target.closest('#im-no')) { if (QUEUE) { qSkip(); return; } IMP = null; body(); return; }
       if (e.target.closest('#im-ok')) {
         const bad = IMP.rows.filter(r => impStat(r) === 'bad' || !(r.q > 0)).length;
         if (bad) { toast(bad + ' ligne(s) à corriger ou à supprimer (✕)'); return; }
         if (!(IMP.info.client || '').trim() || !(IMP.info.secteur || '').trim()) { toast('Écrivez le client et le secteur'); return; }
-        applyImport(); validate();
+        applyImport(); validate().then(ok => { if (QUEUE) { if (ok) qNext(); else qStop(); } });
       }
     };
   }
   function bindPaste(el) {
+    bindWa();
     const b = $('#po-imp'); if (!b) return;
     b.onclick = () => {
       const t = $('#po-paste').value;
@@ -492,20 +500,95 @@
       body();
     };
   }
+
+  /* ---------- Importer un fichier « Exporter la discussion » de WhatsApp ---------- */
+  let QUEUE = null, WA = null;
+  function waCard() {
+    return '<div class="card"><h2>Importer une discussion WhatsApp</h2>' +
+      '<p class="hint">Dans WhatsApp : ⋮ → Plus → Exporter la discussion → Sans médias, puis choisissez ici le fichier. Chaque message de commande devient une commande, avec sa date et son heure. Les commandes bien reconnues sont enregistrées toutes seules ; sinon un tableau s\'ouvre pour corriger. Une commande déjà importée n\'est jamais refaite.</p>' +
+      '<input type="file" id="wa-file">' +
+      (WA ? '<div class="meta" id="wa-res">' + WA.msg + '</div>' + (WA.items.length ? '<div class="actions"><button class="btn small" id="wa-go">Importer ' + WA.items.length + ' commande(s)</button></div>' : '') : '') + '</div>';
+  }
+  async function unzipText(buf) {
+    const v = new DataView(buf), u = new Uint8Array(buf); let e = -1;
+    for (let i = buf.byteLength - 22; i >= Math.max(0, buf.byteLength - 70000); i--) if (v.getUint32(i, true) === 0x06054b50) { e = i; break; }
+    if (e < 0) throw new Error('fichier zip illisible');
+    const n = v.getUint16(e + 10, true); let p = v.getUint32(e + 16, true);
+    for (let k = 0; k < n; k++) {
+      if (v.getUint32(p, true) !== 0x02014b50) break;
+      const meth = v.getUint16(p + 10, true), csz = v.getUint32(p + 20, true), nl = v.getUint16(p + 28, true), xl = v.getUint16(p + 30, true), cl = v.getUint16(p + 32, true), lo = v.getUint32(p + 42, true);
+      const name = new TextDecoder().decode(u.subarray(p + 46, p + 46 + nl));
+      p += 46 + nl + xl + cl;
+      if (!/\.txt$/i.test(name)) continue;
+      const ds = lo + 30 + v.getUint16(lo + 26, true) + v.getUint16(lo + 28, true), data = u.subarray(ds, ds + csz);
+      if (meth === 0) return new TextDecoder('utf-8').decode(data);
+      const st = new Blob([data]).stream().pipeThrough(new DecompressionStream('deflate-raw'));
+      return new TextDecoder('utf-8').decode(await new Response(st).arrayBuffer());
+    }
+    throw new Error('aucun texte dans le zip');
+  }
+  function hash(t) { let h = 5381; for (let i = 0; i < t.length; i++) h = ((h * 33) ^ t.charCodeAt(i)) >>> 0; return h.toString(36); }
+  function parseChat(txt) {
+    const re = /^\[?(\d{1,2})\/(\d{1,2})(?:\/(\d{2,4}))?,?\s+(\d{1,2})[:h.](\d{2})(?::\d{2})?\]?\s*(?:-\s*)?([^:\n]{1,60}?):\s?(.*)$/;
+    const out = []; let cur = null; const now = new Date();
+    String(txt || '').replace(/\r/g, '').replace(/[\u200e\u200f\u202f]/g, ' ').split('\n').forEach(l => {
+      const m = l.match(re);
+      if (m) {
+        let y = m[3] ? +m[3] : now.getFullYear(); if (y < 100) y += 2000;
+        let dt = new Date(y, +m[2] - 1, +m[1]); if (!m[3] && dt > new Date(now.getTime() + 86400000)) { y--; dt = new Date(y, +m[2] - 1, +m[1]); }
+        cur = { date: y + '-' + p2(+m[2]) + '-' + p2(+m[1]), heure: p2(+m[4]) + ':' + m[5], from: m[6].trim(), text: m[7] };
+        out.push(cur);
+      } else if (cur) cur.text += '\n' + l;
+    });
+    return out;
+  }
+  function bindWa() {
+    const fi = $('#wa-file'); if (!fi) return;
+    fi.onchange = async () => {
+      const f = fi.files && fi.files[0]; if (!f) return;
+      try {
+        const buf = await f.arrayBuffer(), u = new Uint8Array(buf);
+        const txt = (u[0] === 0x50 && u[1] === 0x4b) ? await unzipText(buf) : new TextDecoder('utf-8').decode(buf);
+        const msgs = parseChat(txt), found = [];
+        msgs.forEach(m => { if (buildImport(m.text).rows.length) found.push({ key: 'wa:' + m.date + ' ' + m.heure + ' ' + hash(m.text), date: m.date, heure: m.heure, text: m.text }); });
+        const fresh = found.filter(x => !PO.orders.some(o => o.src === x.key));
+        WA = { items: fresh.sort((a, b) => (a.date + a.heure).localeCompare(b.date + b.heure)), msg: msgs.length + ' message(s) lus · ' + found.length + ' commande(s) trouvée(s) · ' + (found.length - fresh.length) + ' déjà enregistrée(s) · ' + fresh.length + ' à importer.' };
+        body();
+      } catch (e) { WA = { items: [], msg: 'Fichier illisible : ' + e.message }; body(); }
+    };
+    const go2 = $('#wa-go');
+    if (go2) go2.onclick = () => { QUEUE = { items: WA.items.slice(), i: 0, saved: 0, skipped: 0 }; WA = null; qNext(); };
+  }
+  function qStop() { const q = QUEUE; QUEUE = null; IMP = null; PO.imHeure = null; PO.srcKey = null; if (q) toast(q.saved + ' commande(s) enregistrée(s), ' + (q.items.length - q.i) + ' non faite(s)'); body(); }
+  function qSkip() { QUEUE.i++; QUEUE.skipped++; IMP = null; qNext(); }
+  async function qNext() {
+    while (QUEUE && QUEUE.i < QUEUE.items.length) {
+      const it = QUEUE.items[QUEUE.i];
+      if (PO.orders.some(o => o.src === it.key)) { QUEUE.i++; continue; }
+      const d = buildImport(it.text); d.date = it.date; d.heure = it.heure;
+      if (!d.rows.length) { QUEUE.i++; continue; }
+      IMP = d; PO.imHeure = it.heure; PO.srcKey = it.key;
+      const clean = d.rows.every(r => impStat(r) === 'ok') && (d.info.client || '').trim() && (d.info.secteur || '').trim();
+      if (!clean) { PO.tab = 'commande'; draw(); window.scrollTo(0, 0); return; }
+      applyImport();
+      if (!(await validate())) { qStop(); return; }
+    }
+    if (QUEUE) { const q = QUEUE; QUEUE = null; IMP = null; PO.imHeure = null; PO.srcKey = null; PO.hq = ''; PO.hf = 'all'; toast(q.saved + ' commande(s) importée(s)' + (q.skipped ? ', ' + q.skipped + ' passée(s)' : '')); go('feuilles'); }
+  }
   function orderMeta() {
     const f = F();
     return { date: f.date || todayISO(), client: (f.client || '').trim(), secteur: (f.secteur || '').trim(), tel: (f.tel || '').trim(), mail: (f.mail || '').trim(), adr: (f.adr || '').trim(), note: (f.note || '').trim(), loc: PO.loc };
   }
   let busy = false;
   async function validate() {
-    if (busy) return;
+    if (busy) return false;
     const m = orderMeta(), rs = rows();
-    if (!m.client || !m.secteur) { toast('Remplissez le secteur et le client'); go('client'); return; }
-    if (!rs.length) { toast('Aucun article'); return; }
+    if (!m.client || !m.secteur) { toast('Remplissez le secteur et le client'); go('client'); return false; }
+    if (!rs.length) { toast('Aucun article'); return false; }
     busy = true;
     try {
       const num = await nextNum();
-      const doc = Object.assign({}, m, { num: num, heure: hm(new Date()), loc: m.loc || null, sellerId: PO.uid, shopName: (App.shop && App.shop.name) || '', lines: rs, total: sumRows(rs), hasVideo: !!PO.video, t: stamp() });
+      const doc = Object.assign({}, m, { num: num, heure: PO.imHeure || hm(new Date()), src: PO.srcKey || '', loc: m.loc || null, sellerId: PO.uid, shopName: (App.shop && App.shop.name) || '', lines: rs, total: sumRows(rs), hasVideo: !!PO.video, t: stamp() });
       const ref = await db.collection(OC).add(doc);
       const cid = PO.uid + '_' + (slug(m.client + '-' + m.secteur) || 'c');
       const cdoc = { sellerId: PO.uid, n: m.client, s: m.secteur, tel: m.tel, mail: m.mail, adr: m.adr, loc: m.loc || null, t: stamp() };
@@ -518,9 +601,12 @@
       try { if (window.sheetPush) window.sheetPush('Commandes', window.sheetOrderRows(Object.assign({}, doc, { id: ref.id }))); } catch (e) {}
       if (PO.video) vdb.put(ref.id, PO.video);
       PO.qty = {}; PO.video = null; PO.loc = null; PO.form = { secteur: m.secteur, date: todayISO() }; lsave();
+      PO.imHeure = null; PO.srcKey = null; busy = false;
+      if (QUEUE) { QUEUE.saved++; QUEUE.i++; toast('Commande enregistrée (' + QUEUE.saved + ')'); return true; }
       toast('Commande enregistrée'); PO.hq = ''; PO.hf = 'last'; go('feuilles');
+      return true;
     } catch (e) { toast('Enregistrement impossible : ' + e.message); }
-    busy = false;
+    busy = false; return false;
   }
 
   /* ---------- Onglet Feuilles : historique ---------- */
